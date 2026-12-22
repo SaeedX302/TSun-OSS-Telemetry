@@ -118,7 +118,7 @@ test("handler renders an SVG through the shared cache", async () => {
       {},
     );
     assert.equal(response.status, 200);
-    assert.match(response.headers.get("cache-control"), /s-maxage=21600/);
+    assert.match(response.headers.get("cache-control"), /s-maxage=86400/);
     const body = await response.text();
     assert.match(body, /@octocat/);
 

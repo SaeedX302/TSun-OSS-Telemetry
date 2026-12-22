@@ -91,9 +91,13 @@ Homepage URL `https://YOUR-DOMAIN` and Authorization callback URL
 `GITHUB_CLIENT_SECRET` and a long random `SESSION_SECRET` on the host
 (see `.env.example`).
 
-Counts are cached about 6 hours (HTTP `s-maxage` + per-instance cache, stale
-served if GitHub errors). GitHub proxies README images through its Camo
-cache, so README updates can lag by hours. Public links show public data; logged-in users also get a complete-data
+Counts refresh about every 24 hours: the SVG is cached for a day at every
+layer (browser `max-age`, CDN `s-maxage`, per-instance cache, shared
+repo-star cache; stale served if GitHub errors), so each user costs roughly
+2 GitHub search calls a day plus star lookups shared across users. That
+keeps rate-limit use tiny even with many READMEs embedding the SVG. GitHub
+proxies README images through its Camo cache, so the visible update can lag
+a little past the 24h mark. Public links show public data; logged-in users also get a complete-data
 private link including private-repo PRs.
 
 Set `GITHUB_TOKEN` on the host (see `.env.example`). It is optional, but
