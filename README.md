@@ -51,3 +51,64 @@ Add the `<picture>` block to your profile `README.md` so GitHub automatically sw
 
 ### 3. Run the Workflow
 Go to Actions → Sync OSS Telemetry → Run workflow. The schedule will then automatically refresh your telemetry every 6 hours.
+
+---
+
+## Website / SVG API (Beta)
+
+The beta branch also runs as a website: users paste one link into their
+README and the SVG keeps itself updated from public GitHub data. No script,
+no secrets, no workflow on their side.
+
+```html
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://YOUR-DOMAIN/u/your_username.svg?theme=dark&exclude=your_org">
+  <source media="(prefers-color-scheme: light)" srcset="https://YOUR-DOMAIN/u/your_username.svg?theme=light&exclude=your_org">
+  <img alt="Open Source Impact" src="https://YOUR-DOMAIN/u/your_username.svg?theme=dark">
+</picture>
+```
+
+- `GET /` — generator page (username + exclude owners, live preview, copy snippet)
+- `GET /u/<username>.svg?theme=dark|light&exclude=org1,org2` — the SVG
+- `GET /health` — JSON health check
+
+Counts are cached about 6 hours (HTTP `s-maxage` + per-instance cache, stale
+served if GitHub errors). GitHub proxies README images through its Camo
+cache, so README updates can lag by hours. This beta is public data only;
+GitHub-login mode for private-repo PRs is not in it yet.
+
+Set `GITHUB_TOKEN` on the host (see `.env.example`). It is optional, but
+without it GitHub's unauthenticated rate limit (60 requests/hour) will break
+the API under real use. Never commit a real token.
+
+### Deploy on Vercel
+
+Import the repo, keep the `beta` branch as the production branch for testing,
+add `GITHUB_TOKEN` in Project Settings → Environment Variables, deploy.
+`vercel.json` builds the homepage into `public/` and rewrites
+`/u/:username.svg` to the function in `api/svg.mjs`.
+
+### Deploy on Netlify
+
+Import the repo, add `GITHUB_TOKEN` in Site configuration → Environment
+variables (Functions scope), deploy. `netlify.toml` builds the homepage into
+`public/`; the function in `netlify/functions/svg.mjs` declares its own
+`/u/:username.svg` route.
+
+### Deploy on Cloudflare Workers
+
+```bash
+npx wrangler secret put GITHUB_TOKEN
+npx wrangler deploy
+```
+
+`wrangler.toml` points at `src/worker.mjs`, which serves the homepage and
+the SVG route from the same shared handler (`lib/handler.mjs`) used by the
+Vercel and Netlify adapters. Zero dependencies on every platform.
+
+### Local checks
+
+```bash
+npm test
+npm run build
+```
