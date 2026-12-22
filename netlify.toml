@@ -1,0 +1,7 @@
+[build]
+  command = "node scripts/build.mjs"
+  publish = "public"
+  functions = "netlify/functions"
+
+# The SVG route itself is declared in netlify/functions/svg.mjs (config.path).
+# Set GITHUB_TOKEN in Site configuration > Environment variables (Functions scope).
