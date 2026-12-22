@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { decryptJson, encryptJson, sessionCookie } from "../lib/auth.mjs";
 import { handleRequest } from "../lib/handler.mjs";
 import {
   clearCacheForTests,
@@ -73,11 +74,27 @@ test("renderSvg fills both themes with no placeholders left", () => {
   }
 });
 
-test("handler serves homepage, health and rejects bad usernames", async () => {
+test("handler gates the homepage behind login, serves health, rejects bad usernames", async () => {
   clearCacheForTests();
-  const home = await handleRequest(new Request("https://example.test/"));
+  const env = { SESSION_SECRET: "test-secret", GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret" };
+  const home = await handleRequest(new Request("https://example.test/"), env);
   assert.equal(home.status, 200);
-  assert.match(await home.text(), /TSun OSS Telemetry/);
+  const loginPage = await home.text();
+  assert.match(loginPage, /Login with GitHub/);
+  assert.match(loginPage, /Login with token/);
+
+  const cookie = await sessionCookie(env.SESSION_SECRET, {
+    login: "octocat",
+    token: "ghp_test",
+    via: "token",
+  });
+  const gated = await handleRequest(
+    new Request("https://example.test/", { headers: { cookie: cookie.split(";")[0] } }),
+    env,
+  );
+  const generator = await gated.text();
+  assert.match(generator, /Logged in as <strong>@octocat<\/strong>/);
+  assert.match(generator, /\/p\//);
 
   const health = await handleRequest(new Request("https://example.test/health"));
   assert.deepEqual(await health.json(), {
@@ -113,6 +130,48 @@ test("handler renders an SVG through the shared cache", async () => {
       {},
     );
     assert.equal(cached.status, 304);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("auth encryption round-trips and rejects tampering", async () => {
+  const blob = await encryptJson("test-secret", { login: "octocat", token: "ghp_test" });
+  assert.deepEqual(await decryptJson("test-secret", blob), {
+    login: "octocat",
+    token: "ghp_test",
+  });
+  await assert.rejects(() => decryptJson("other-secret", blob));
+});
+
+test("token login sets a session and private links render complete data", async () => {
+  clearCacheForTests();
+  const env = { SESSION_SECRET: "test-secret" };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url, options) => {
+    if (String(url) === "https://api.github.com/user") {
+      assert.equal(options.headers.Authorization, "Bearer ghp_test");
+      return Promise.resolve(Response.json({ login: "octocat" }));
+    }
+    return fakeFetch(url);
+  };
+  try {
+    const form = new FormData();
+    form.set("token", "ghp_test");
+    const login = await handleRequest(
+      new Request("https://example.test/auth/token", { method: "POST", body: form }),
+      env,
+    );
+    assert.equal(login.status, 302);
+    assert.match(login.headers.get("set-cookie"), /tsun_session=/);
+
+    const blob = await encryptJson(env.SESSION_SECRET, { login: "octocat", token: "ghp_test" });
+    const svg = await handleRequest(new Request(`https://example.test/p/${blob}.svg`), env);
+    assert.equal(svg.status, 200);
+    assert.match(await svg.text(), /@octocat/);
+
+    const bad = await handleRequest(new Request("https://example.test/p/not-a-blob.svg"), env);
+    assert.equal(bad.status, 404);
   } finally {
     globalThis.fetch = originalFetch;
   }
