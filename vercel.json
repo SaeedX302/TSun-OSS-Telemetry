@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "node scripts/build.mjs",
+  "outputDirectory": "public",
+  "rewrites": [
+    { "source": "/u/:username.svg", "destination": "/api/svg?username=:username" },
+    { "source": "/health", "destination": "/api/svg?health=1" }
+  ]
+}
