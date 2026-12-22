@@ -68,14 +68,33 @@ no secrets, no workflow on their side.
 </picture>
 ```
 
-- `GET /` — generator page (username + exclude owners, live preview, copy snippet)
-- `GET /u/<username>.svg?theme=dark|light&exclude=org1,org2` — the SVG
+- `GET /` — login-gated generator page (username + exclude owners, live preview, copy snippet)
+- `GET /u/<username>.svg?theme=dark|light&exclude=org1,org2` — public-data SVG
+- `GET /p/<blob>.svg?theme=dark|light&exclude=org1,org2` — complete-data SVG (incl. private repos) for a logged-in user
 - `GET /health` — JSON health check
+
+The website requires login: **Login with GitHub** (OAuth) or a **GitHub
+token** (`ghp_…`). SVG links stay public because GitHub's README image
+proxy cannot log in — a private link's blob is the user's token inside
+AES-GCM ciphertext keyed by `SESSION_SECRET`, so link holders see counts
+only. Tokens are never stored in a database or logged; revoking the token
+or OAuth grant on GitHub cuts access.
+
+OAuth permissions requested (all the script needs, read-only use):
+`read:user` (who is logging in), `repo` (complete PR data incl. private
+repos; `public_repo` would cover public data only), `read:org` (private
+organisation repos the user can access). Token login needs the same scopes.
+
+Create the OAuth App at https://github.com/settings/applications/new with
+Homepage URL `https://YOUR-DOMAIN` and Authorization callback URL
+`https://YOUR-DOMAIN/auth/callback`, then set `GITHUB_CLIENT_ID`,
+`GITHUB_CLIENT_SECRET` and a long random `SESSION_SECRET` on the host
+(see `.env.example`).
 
 Counts are cached about 6 hours (HTTP `s-maxage` + per-instance cache, stale
 served if GitHub errors). GitHub proxies README images through its Camo
-cache, so README updates can lag by hours. This beta is public data only;
-GitHub-login mode for private-repo PRs is not in it yet.
+cache, so README updates can lag by hours. Public links show public data; logged-in users also get a complete-data
+private link including private-repo PRs.
 
 Set `GITHUB_TOKEN` on the host (see `.env.example`). It is optional, but
 without it GitHub's unauthenticated rate limit (60 requests/hour) will break
@@ -85,15 +104,14 @@ the API under real use. Never commit a real token.
 
 Import the repo, keep the `beta` branch as the production branch for testing,
 add `GITHUB_TOKEN` in Project Settings → Environment Variables, deploy.
-`vercel.json` builds the homepage into `public/` and rewrites
-`/u/:username.svg` to the function in `api/svg.mjs`.
+`vercel.json` rewrites every route (homepage, auth, SVGs) to the function
+in `api/svg.mjs`.
 
 ### Deploy on Netlify
 
 Import the repo, add `GITHUB_TOKEN` in Site configuration → Environment
-variables (Functions scope), deploy. `netlify.toml` builds the homepage into
-`public/`; the function in `netlify/functions/svg.mjs` declares its own
-`/u/:username.svg` route.
+variables (Functions scope), deploy. The function in `netlify/functions/svg.mjs` declares its own routes
+(`/`, `/auth/*`, `/u/:username.svg`, `/p/:blob.svg`).
 
 ### Deploy on Cloudflare Workers
 
