@@ -8,6 +8,7 @@ import {
   clearCacheForTests,
   fetchCounts,
   getCounts,
+  resetSearchBudgetForTests,
   isValidUsername,
   parseExclude,
   renderSvg,
@@ -379,6 +380,15 @@ test("private link: transient identity failure serves cache, lost scope is rejec
       env,
     );
     assert.equal(incomplete.status, 403);
+
+    // Definitive rejection invalidated the fallback: a later transient
+    // identity failure must not serve the cached private counts again.
+    userResponse = () => new Response("upstream down", { status: 503 });
+    const afterRejection = await handleRequest(
+      new Request(`https://example.test/p/${blob}.svg`),
+      env,
+    );
+    assert.equal(afterRejection.status, 502);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -395,9 +405,15 @@ test("private cache misses are throttled per token", async () => {
       throttle: "private",
     });
   }
+  // A different token has its own budget: its cache miss still works.
+  await getCounts("octocat", ["octocat", "org13"], {
+    fetchImpl: fake,
+    token: "ghp_other",
+    throttle: "private",
+  });
   await assert.rejects(
     () =>
-      getCounts("octocat", ["octocat", "org13"], {
+      getCounts("octocat", ["octocat", "org14"], {
         fetchImpl: fake,
         token: "ghp_test",
         throttle: "private",
@@ -440,4 +456,81 @@ test("search partitions a two-day leaf past 1000 results", async () => {
   });
   assert.equal(counts.merged, 1500);
   assert.equal(counts.projects, 1500);
+});
+
+function searchFake(prs, counter = { searches: 0 }) {
+  return (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/search/issues") {
+      counter.searches += 1;
+      const q = parsed.searchParams.get("q");
+      if (!q.includes("is:merged")) {
+        return Promise.resolve(Response.json({ total_count: 0, items: [] }));
+      }
+      const range = q.match(/created:>=(\d{4}-\d{2}-\d{2})/);
+      const matching = range ? prs.filter((pr) => pr.created >= range[1]) : prs;
+      const page = Number(parsed.searchParams.get("page"));
+      return Promise.resolve(
+        Response.json({
+          total_count: matching.length,
+          items: matching
+            .slice((page - 1) * 100, page * 100)
+            .map((pr) => ({ ...pr, created_at: `${pr.created}T00:00:00Z` })),
+        }),
+      );
+    }
+    return Promise.resolve(Response.json({ stargazers_count: 1 }));
+  };
+}
+
+test("saturated cursor day still counts later dates", async () => {
+  clearCacheForTests();
+  const prs = [
+    ...Array.from({ length: 1000 }, (_, i) => ({
+      created: "2020-01-01",
+      id: i,
+      repository_url: `https://api.github.com/repos/owner${i}/repo${i}`,
+    })),
+    {
+      created: "2024-01-01",
+      id: 1000,
+      repository_url: "https://api.github.com/repos/later/repo",
+    },
+  ];
+  const counts = await fetchCounts("octocat", ["octocat"], {
+    fetchImpl: searchFake(prs),
+    token: "ghp_test",
+  });
+  assert.equal(counts.merged, 1001);
+  assert.equal(counts.projects, 1001);
+});
+
+test("search progress resumes across budget windows", async () => {
+  clearCacheForTests();
+  const prs = Array.from({ length: 3000 }, (_, i) => ({
+    created: new Date(Date.UTC(2020, 0, 1) + i * 86400000)
+      .toISOString()
+      .slice(0, 10),
+    id: i,
+    repository_url: `https://api.github.com/repos/owner${i}/repo${i}`,
+  }));
+  const counter = { searches: 0 };
+  const fake = searchFake(prs, counter);
+  // 31 searches needed, budget is 30/min: first attempt runs out.
+  await assert.rejects(
+    () => fetchCounts("octocat", ["octocat"], { fetchImpl: fake, token: "ghp_test" }),
+    (error) => error.status === 429,
+  );
+  const firstSearches = counter.searches;
+  resetSearchBudgetForTests(); // next budget window
+  const counts = await fetchCounts("octocat", ["octocat"], {
+    fetchImpl: fake,
+    token: "ghp_test",
+  });
+  assert.equal(counts.merged, 3000);
+  assert.equal(counts.projects, 3000);
+  assert.ok(
+    counter.searches - firstSearches < 10,
+    `resume used ${counter.searches - firstSearches} searches, expected only the remainder`,
+  );
 });
