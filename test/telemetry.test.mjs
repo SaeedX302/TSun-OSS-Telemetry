@@ -534,3 +534,17 @@ test("search progress resumes across budget windows", async () => {
     `resume used ${counter.searches - firstSearches} searches, expected only the remainder`,
   );
 });
+
+test("generator page keeps snippet labels, focus and theme state accessible", async () => {
+  const { renderPage, renderLogin } = await import("../lib/page.mjs");
+  const page = renderPage({ login: "a".repeat(39), privateBlob: "blob", complete: true });
+  assert.match(page, /class="visually-hidden">Complete-data snippet/);
+  assert.match(page, /aria-label="Copy complete-data snippet"/);
+  assert.match(page, /aria-label="Copy public-data snippet"/);
+  assert.match(page, /id="dark" class="active" aria-pressed="true"/);
+  assert.match(page, /Link cache: <strong>1h \(private\)<\/strong>/);
+  assert.doesNotMatch(page, /display:none/);
+  assert.doesNotMatch(page, /24h at every layer/);
+  const login = renderLogin({ oauthReady: true, sessionReady: true });
+  assert.doesNotMatch(login, /Always current, never stale/);
+});
