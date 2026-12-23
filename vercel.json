@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "node scripts/build.mjs",
+  "outputDirectory": "public",
+  "rewrites": [
+    { "source": "/", "destination": "/api/svg?path=/" },
+    { "source": "/health", "destination": "/api/svg?path=/health" },
+    { "source": "/auth/:route", "destination": "/api/svg?path=/auth/:route" },
+    { "source": "/u/:username.svg", "destination": "/api/svg?path=/u/:username.svg" },
+    { "source": "/p/:blob.svg", "destination": "/api/svg?path=/p/:blob.svg" }
+  ]
+}

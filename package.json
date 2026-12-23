@@ -1,0 +1,16 @@
+{
+  "name": "tsun-oss-telemetry",
+  "version": "0.1.0-beta.1",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency open-source PR telemetry: script, GitHub Action, and a portable SVG API for Vercel, Netlify and Cloudflare.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test",
+    "dev:cloudflare": "npx wrangler dev",
+    "deploy:cloudflare": "npx wrangler deploy"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
