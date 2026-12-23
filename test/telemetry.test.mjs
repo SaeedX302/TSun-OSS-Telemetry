@@ -4,8 +4,10 @@ import test from "node:test";
 import { decryptJson, encryptJson, sessionCookie } from "../lib/auth.mjs";
 import { handleRequest } from "../lib/handler.mjs";
 import {
+  cacheSizesForTests,
   clearCacheForTests,
   fetchCounts,
+  getCounts,
   isValidUsername,
   parseExclude,
   renderSvg,
@@ -87,6 +89,7 @@ test("handler gates the homepage behind login, serves health, rejects bad userna
     login: "octocat",
     token: "ghp_test",
     via: "token",
+    complete: true,
   });
   const gated = await handleRequest(
     new Request("https://example.test/", { headers: { cookie: cookie.split(";")[0] } }),
@@ -151,7 +154,12 @@ test("token login sets a session and private links render complete data", async 
   globalThis.fetch = (url, options) => {
     if (String(url) === "https://api.github.com/user") {
       assert.equal(options.headers.Authorization, "Bearer ghp_test");
-      return Promise.resolve(Response.json({ login: "octocat" }));
+      return Promise.resolve(
+        Response.json(
+          { login: "octocat" },
+          { headers: { "x-oauth-scopes": "read:user, repo, read:org" } },
+        ),
+      );
     }
     return fakeFetch(url);
   };
@@ -172,6 +180,148 @@ test("token login sets a session and private links render complete data", async 
 
     const bad = await handleRequest(new Request("https://example.test/p/not-a-blob.svg"), env);
     assert.equal(bad.status, 404);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("login page escapes attacker-controlled error markup", async () => {
+  const res = await handleRequest(
+    new Request("https://example.test/?error=" + encodeURIComponent('<script>alert(1)</script>')),
+    {},
+  );
+  const html = await res.text();
+  assert.equal(html.includes("<script>alert(1)</script>"), false);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+});
+
+test("search partitions past the 1000-result window", async () => {
+  clearCacheForTests();
+  const prs = Array.from({ length: 1500 }, (_, i) => ({
+    created: new Date(Date.UTC(2020, 0, 1) + i * 86400000).toISOString().slice(0, 10),
+    repository_url: `https://api.github.com/repos/owner${i}/repo${i}`,
+  }));
+  const fake = (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/search/issues") {
+      const q = parsed.searchParams.get("q");
+      if (!q.includes("is:merged")) {
+        return Promise.resolve(Response.json({ total_count: 0, items: [] }));
+      }
+      const range = q.match(/created:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
+      const matching = range
+        ? prs.filter((pr) => pr.created >= range[1] && pr.created <= range[2])
+        : prs;
+      const page = Number(parsed.searchParams.get("page"));
+      return Promise.resolve(
+        Response.json({
+          total_count: matching.length,
+          items: matching.slice((page - 1) * 100, page * 100),
+        }),
+      );
+    }
+    if (parsed.pathname.startsWith("/repos/")) {
+      return Promise.resolve(Response.json({ stargazers_count: 1 }));
+    }
+    return Promise.resolve(new Response("not found", { status: 404 }));
+  };
+  const counts = await fetchCounts("octocat", ["octocat"], { fetchImpl: fake });
+  assert.equal(counts.merged, 1500);
+  assert.equal(counts.projects, 1500);
+  assert.equal(counts.stars, 1500);
+});
+
+test("star lookups use bounded concurrency and public search is public-only", async () => {
+  clearCacheForTests();
+  let active = 0;
+  let maxActive = 0;
+  const queries = [];
+  const fake = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/search/issues") {
+      queries.push(parsed.searchParams.get("q"));
+      const merged = parsed.searchParams.get("q").includes("is:merged");
+      const items = merged
+        ? Array.from({ length: 40 }, (_, i) => ({
+            repository_url: `https://api.github.com/repos/o${i}/r${i}`,
+          }))
+        : [];
+      return Response.json({ total_count: items.length, items });
+    }
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active -= 1;
+    return Response.json({ stargazers_count: 2 });
+  };
+  const counts = await fetchCounts("octocat", ["octocat"], {
+    fetchImpl: fake,
+    publicOnly: true,
+  });
+  assert.equal(counts.stars, 80);
+  assert.ok(maxActive <= 5, `maxActive=${maxActive}`);
+  assert.ok(maxActive > 1, "lookups should still run in parallel");
+  assert.ok(queries.every((q) => q.includes("is:public")));
+});
+
+test("public cache-miss throttle protects the shared search budget", async () => {
+  clearCacheForTests();
+  let searches = 0;
+  const fake = (url) => {
+    if (new URL(url).pathname === "/search/issues") searches += 1;
+    return Promise.resolve(Response.json({ total_count: 0, items: [] }));
+  };
+  for (let i = 0; i < 12; i += 1) {
+    await getCounts(`user${i}`, [`user${i}`], {
+      fetchImpl: fake,
+      publicOnly: true,
+      throttle: true,
+    });
+  }
+  await assert.rejects(
+    () =>
+      getCounts("user13", ["user13"], {
+        fetchImpl: fake,
+        publicOnly: true,
+        throttle: true,
+      }),
+    (error) => error.status === 429,
+  );
+  assert.equal(searches, 24);
+  assert.ok(cacheSizesForTests().counts <= 500);
+});
+
+test("token without repo scope gets no complete-data link", async () => {
+  clearCacheForTests();
+  const env = { SESSION_SECRET: "test-secret" };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url) => {
+    if (String(url) === "https://api.github.com/user") {
+      return Promise.resolve(
+        Response.json(
+          { login: "octocat" },
+          { headers: { "x-oauth-scopes": "read:user" } },
+        ),
+      );
+    }
+    return fakeFetch(url);
+  };
+  try {
+    const form = new FormData();
+    form.set("token", "ghp_public_only");
+    const login = await handleRequest(
+      new Request("https://example.test/auth/token", { method: "POST", body: form }),
+      env,
+    );
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    const home = await handleRequest(
+      new Request("https://example.test/", { headers: { cookie } }),
+      env,
+    );
+    const html = await home.text();
+    assert.match(html, /Complete-data link unavailable/);
+    assert.equal(html.includes('id="snippet"'), false);
+    assert.match(html, /id="public-snippet"/);
   } finally {
     globalThis.fetch = originalFetch;
   }

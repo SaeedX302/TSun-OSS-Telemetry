@@ -77,13 +77,19 @@ The website requires login: **Login with GitHub** (OAuth) or a **GitHub
 token** (`ghp_…`). SVG links stay public because GitHub's README image
 proxy cannot log in — a private link's blob is the user's token inside
 AES-GCM ciphertext keyed by `SESSION_SECRET`, so link holders see counts
-only. Tokens are never stored in a database or logged; revoking the token
-or OAuth grant on GitHub cuts access.
+only. Tokens are never stored in a database or logged. Revoking the token
+or OAuth grant on GitHub stops new data fetches: private links revalidate
+the token hourly, so an already-cached README image can keep showing the
+old counts for up to about an hour after revocation.
 
 OAuth permissions requested (all the script needs, read-only use):
 `read:user` (who is logging in), `repo` (complete PR data incl. private
 repos; `public_repo` would cover public data only), `read:org` (private
-organisation repos the user can access). Token login needs the same scopes.
+organisation repos the user can access). Token login needs the same scopes;
+a credential without a verifiable `repo` scope (including fine-grained
+tokens, which report no scopes) gets only the public-data link. Public
+`/u/` searches always use `is:public`, so a host token that can see
+private repos never leaks private counts into a public SVG.
 
 Create the OAuth App at https://github.com/settings/applications/new with
 Homepage URL `https://YOUR-DOMAIN` and Authorization callback URL
@@ -97,8 +103,10 @@ repo-star cache; stale served if GitHub errors), so each user costs roughly
 2 GitHub search calls a day plus star lookups shared across users. That
 keeps rate-limit use tiny even with many READMEs embedding the SVG. GitHub
 proxies README images through its Camo cache, so the visible update can lag
-a little past the 24h mark. Public links show public data; logged-in users also get a complete-data
-private link including private-repo PRs.
+a little past the 24h mark. Users with more than 1,000 matching PRs are
+searched in date partitions so projects/stars stay complete, star lookups
+run with bounded concurrency, and uncached public requests are throttled
+per instance to protect the shared GitHub search budget.
 
 Set `GITHUB_TOKEN` on the host (see `.env.example`). It is optional, but
 without it GitHub's unauthenticated rate limit (60 requests/hour) will break
