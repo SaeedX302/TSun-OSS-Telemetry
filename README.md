@@ -71,6 +71,18 @@ no secrets, no workflow on their side.
 - `GET /` — login-gated generator page (username + exclude owners, live preview, copy snippet)
 - `GET /u/<username>.svg?theme=dark|light&exclude=org1,org2` — public-data SVG
 - `GET /p/<blob>.svg?theme=dark|light&exclude=org1,org2` — complete-data SVG (incl. private repos) for a logged-in user
+
+Card options (both routes):
+
+- `style=` — 13 designs: `mecha` (default), `minimal`, `terminal`,
+  `blueprint`, `brutal`, `pastel`, `editorial`, `neon`, `carbon`,
+  `ledger`, `ocean`, `sunset`, `mono`. Each works with `theme=dark|light`.
+- `top=1` — adds a Top Collaborations strip: your 4 most-starred
+  upstream repos with star counts and merged PRs. On complete-data
+  links this can include private repo names, so it is opt-in only.
+- Animated styles (mecha, terminal, blueprint, pastel, neon, carbon,
+  ocean, sunset) have subtle background motion that plays inside
+  README images; `anim=0` turns it off. The rest are static.
 - `GET /health` — JSON health check
 
 The website requires login: **Login with GitHub** (OAuth) or a **GitHub

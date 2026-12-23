@@ -64,6 +64,10 @@ test("fetchCounts aggregates merged, open, projects and stars", async () => {
     stars: 1542,
     projects: 3,
     open: 1,
+    topRepos: [
+      { name: "acme/widgets", stars: 1500, prs: 1 },
+      { name: "other/tools", stars: 42, prs: 1 },
+    ],
   });
 });
 
@@ -547,4 +551,49 @@ test("generator page keeps snippet labels, focus and theme state accessible", as
   assert.doesNotMatch(page, /24h at every layer/);
   const login = renderLogin({ oauthReady: true, sessionReady: true });
   assert.doesNotMatch(login, /Always current, never stale/);
+});
+
+test("every style renders dark/light with metrics and optional top repos", async () => {
+  const { STYLES } = await import("../lib/telemetry.mjs");
+  assert.ok(STYLES.length >= 11, `expected 10+ styles, got ${STYLES.length}`);
+  const counts = {
+    username: "octocat",
+    merged: 24,
+    stars: 2612,
+    projects: 13,
+    open: 10,
+    topRepos: [
+      { name: "bitcookies/winrar-keygen", stars: 2526, prs: 2 },
+      { name: "ncholis/muse-workspace", stars: 71, prs: 1 },
+      { name: "acme/widgets", stars: 42, prs: 3 },
+      { name: "other/tools", stars: 7, prs: 1 },
+    ],
+  };
+  for (const style of STYLES) {
+    for (const theme of ["dark", "light"]) {
+      const svg = renderSvg(counts, theme, style, false);
+      assert.match(svg, /@octocat/, `${style}/${theme} username`);
+      assert.match(svg, /24/, `${style}/${theme} merged`);
+      assert.equal(svg.includes("{{"), false, `${style}/${theme} placeholders`);
+      assert.equal(svg.includes("TOP COLLABORATIONS"), false, `${style}/${theme} top off by default`);
+      const withTop = renderSvg(counts, theme, style, true);
+      assert.match(withTop, /TOP COLLABORATIONS/, `${style}/${theme} top strip`);
+      assert.match(withTop, /bitcookies\/winrar-keygen/, `${style}/${theme} top repo`);
+      assert.match(withTop, /height="404"/, `${style}/${theme} taller with top`);
+    }
+  }
+  // Unknown style falls back to mecha, never breaks the image.
+  assert.match(renderSvg(counts, "dark", "nope"), /Open Source Impact/);
+});
+
+test("animated styles move, straight styles stay static, anim=0 stops motion", async () => {
+  const { ANIMATED_STYLES } = await import("../lib/styles.mjs");
+  const counts = { username: "octocat", merged: 1, stars: 2, projects: 3, open: 4, topRepos: [] };
+  for (const style of ANIMATED_STYLES) {
+    assert.match(renderSvg(counts, "dark", style, false, true), /<animate/, `${style} animated`);
+    assert.doesNotMatch(renderSvg(counts, "dark", style, false, false), /<animate/, `${style} anim=0`);
+  }
+  for (const style of ["minimal", "brutal", "editorial", "ledger", "mono"]) {
+    assert.doesNotMatch(renderSvg(counts, "dark", style, false, true), /<animate/, `${style} straight`);
+  }
 });
