@@ -172,6 +172,14 @@ test("token login sets a session and private links render complete data", async 
     );
     assert.equal(login.status, 302);
     assert.match(login.headers.get("set-cookie"), /tsun_session=/);
+    const cookie = login.headers.get("set-cookie").split(";")[0];
+    const home = await handleRequest(
+      new Request("https://example.test/", { headers: { cookie } }),
+      env,
+    );
+    const generator = await home.text();
+    assert.match(generator, /Complete-data snippet/);
+    assert.match(generator, /\/p\//);
 
     const blob = await encryptJson(env.SESSION_SECRET, { login: "octocat", token: "ghp_test" });
     const svg = await handleRequest(new Request(`https://example.test/p/${blob}.svg`), env);
@@ -199,6 +207,7 @@ test("search partitions past the 1000-result window", async () => {
   clearCacheForTests();
   const prs = Array.from({ length: 1500 }, (_, i) => ({
     created: new Date(Date.UTC(2020, 0, 1) + i * 86400000).toISOString().slice(0, 10),
+    id: i,
     repository_url: `https://api.github.com/repos/owner${i}/repo${i}`,
   }));
   const fake = (url) => {
@@ -208,15 +217,15 @@ test("search partitions past the 1000-result window", async () => {
       if (!q.includes("is:merged")) {
         return Promise.resolve(Response.json({ total_count: 0, items: [] }));
       }
-      const range = q.match(/created:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
-      const matching = range
-        ? prs.filter((pr) => pr.created >= range[1] && pr.created <= range[2])
-        : prs;
+      const range = q.match(/created:>=(\d{4}-\d{2}-\d{2})/);
+      const matching = range ? prs.filter((pr) => pr.created >= range[1]) : prs;
       const page = Number(parsed.searchParams.get("page"));
       return Promise.resolve(
         Response.json({
           total_count: matching.length,
-          items: matching.slice((page - 1) * 100, page * 100),
+          items: matching
+            .slice((page - 1) * 100, page * 100)
+            .map((pr) => ({ ...pr, created_at: `${pr.created}T00:00:00Z` })),
         }),
       );
     }
@@ -225,7 +234,10 @@ test("search partitions past the 1000-result window", async () => {
     }
     return Promise.resolve(new Response("not found", { status: 404 }));
   };
-  const counts = await fetchCounts("octocat", ["octocat"], { fetchImpl: fake });
+  const counts = await fetchCounts("octocat", ["octocat"], {
+    fetchImpl: fake,
+    token: "ghp_test",
+  });
   assert.equal(counts.merged, 1500);
   assert.equal(counts.projects, 1500);
   assert.equal(counts.stars, 1500);
@@ -271,7 +283,7 @@ test("public cache-miss throttle protects the shared search budget", async () =>
     if (new URL(url).pathname === "/search/issues") searches += 1;
     return Promise.resolve(Response.json({ total_count: 0, items: [] }));
   };
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     await getCounts(`user${i}`, [`user${i}`], {
       fetchImpl: fake,
       publicOnly: true,
@@ -280,14 +292,14 @@ test("public cache-miss throttle protects the shared search budget", async () =>
   }
   await assert.rejects(
     () =>
-      getCounts("user13", ["user13"], {
+      getCounts("user6", ["user6"], {
         fetchImpl: fake,
         publicOnly: true,
         throttle: true,
       }),
     (error) => error.status === 429,
   );
-  assert.equal(searches, 24);
+  assert.equal(searches, 10);
   assert.ok(cacheSizesForTests().counts <= 500);
 });
 
@@ -325,4 +337,107 @@ test("token without repo scope gets no complete-data link", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("private link: transient identity failure serves cache, lost scope is rejected", async () => {
+  clearCacheForTests();
+  const env = { SESSION_SECRET: "test-secret" };
+  const originalFetch = globalThis.fetch;
+  let userResponse = () =>
+    Response.json(
+      { login: "octocat" },
+      { headers: { "x-oauth-scopes": "read:user, repo, read:org" } },
+    );
+  globalThis.fetch = (url) =>
+    String(url) === "https://api.github.com/user"
+      ? Promise.resolve(userResponse())
+      : fakeFetch(url);
+  try {
+    const blob = await encryptJson(env.SESSION_SECRET, {
+      login: "octocat",
+      token: "ghp_test",
+    });
+    const ok = await handleRequest(new Request(`https://example.test/p/${blob}.svg`), env);
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get("cache-control"), /max-age=3600/);
+
+    userResponse = () => new Response("upstream down", { status: 503 });
+    const cached = await handleRequest(
+      new Request(`https://example.test/p/${blob}.svg`),
+      env,
+    );
+    assert.equal(cached.status, 200);
+    assert.match(await cached.text(), /@octocat/);
+
+    userResponse = () =>
+      Response.json(
+        { login: "octocat" },
+        { headers: { "x-oauth-scopes": "read:user" } },
+      );
+    const incomplete = await handleRequest(
+      new Request(`https://example.test/p/${blob}.svg`),
+      env,
+    );
+    assert.equal(incomplete.status, 403);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("private cache misses are throttled per token", async () => {
+  clearCacheForTests();
+  const fake = () =>
+    Promise.resolve(Response.json({ total_count: 0, items: [] }));
+  for (let i = 0; i < 12; i += 1) {
+    await getCounts("octocat", ["octocat", `org${i}`], {
+      fetchImpl: fake,
+      token: "ghp_test",
+      throttle: "private",
+    });
+  }
+  await assert.rejects(
+    () =>
+      getCounts("octocat", ["octocat", "org13"], {
+        fetchImpl: fake,
+        token: "ghp_test",
+        throttle: "private",
+      }),
+    (error) => error.status === 429,
+  );
+});
+
+test("search partitions a two-day leaf past 1000 results", async () => {
+  clearCacheForTests();
+  const prs = Array.from({ length: 1500 }, (_, i) => ({
+    created: i < 750 ? "2024-01-01" : "2024-01-02",
+    id: i,
+    repository_url: `https://api.github.com/repos/owner${i}/repo${i}`,
+  }));
+  const fake = (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/search/issues") {
+      const q = parsed.searchParams.get("q");
+      if (!q.includes("is:merged")) {
+        return Promise.resolve(Response.json({ total_count: 0, items: [] }));
+      }
+      const range = q.match(/created:>=(\d{4}-\d{2}-\d{2})/);
+      const matching = range ? prs.filter((pr) => pr.created >= range[1]) : prs;
+      const page = Number(parsed.searchParams.get("page"));
+      return Promise.resolve(
+        Response.json({
+          total_count: matching.length,
+          items: matching
+            .slice((page - 1) * 100, page * 100)
+            .map((pr) => ({ ...pr, created_at: `${pr.created}T00:00:00Z` })),
+        }),
+      );
+    }
+    return Promise.resolve(Response.json({ stargazers_count: 1 }));
+  };
+  const counts = await fetchCounts("octocat", ["octocat"], {
+    fetchImpl: fake,
+    token: "ghp_test",
+  });
+  assert.equal(counts.merged, 1500);
+  assert.equal(counts.projects, 1500);
 });

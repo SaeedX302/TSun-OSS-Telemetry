@@ -104,9 +104,11 @@ repo-star cache; stale served if GitHub errors), so each user costs roughly
 keeps rate-limit use tiny even with many READMEs embedding the SVG. GitHub
 proxies README images through its Camo cache, so the visible update can lag
 a little past the 24h mark. Users with more than 1,000 matching PRs are
-searched in date partitions so projects/stars stay complete, star lookups
-run with bounded concurrency, and uncached public requests are throttled
-per instance to protect the shared GitHub search budget.
+paged through with a created-date cursor so projects/stars stay complete,
+every individual search request is paced against GitHub's search budget
+(30/min authenticated, 10/min without a token), star lookups run with
+bounded concurrency, and uncached public/private requests are throttled
+per instance/token to protect the shared budget.
 
 Set `GITHUB_TOKEN` on the host (see `.env.example`). It is optional, but
 without it GitHub's unauthenticated rate limit (60 requests/hour) will break
