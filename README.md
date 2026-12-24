@@ -83,6 +83,10 @@ Card options (both routes):
 - Animated styles (mecha, terminal, blueprint, pastel, neon, carbon,
   ocean, sunset) have subtle background motion that plays inside
   README images; `anim=0` turns it off. The rest are static.
+- If a complete-data token expires or is revoked, its link falls back
+  to public data instead of showing an error image; login again and
+  replace the snippet to restore complete data. OAuth refresh tokens
+  are used automatically when GitHub provides them.
 - `GET /health` — JSON health check
 
 The website requires login: **Login with GitHub** (OAuth) or a **GitHub

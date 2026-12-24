@@ -96,11 +96,26 @@ test("handler gates the homepage behind login, serves health, rejects bad userna
     via: "token",
     complete: true,
   });
-  const gated = await handleRequest(
-    new Request("https://example.test/", { headers: { cookie: cookie.split(";")[0] } }),
-    env,
-  );
-  const generator = await gated.text();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url) =>
+    String(url) === "https://api.github.com/user"
+      ? Promise.resolve(
+          Response.json(
+            { login: "octocat" },
+            { headers: { "x-oauth-scopes": "read:user, repo, read:org" } },
+          ),
+        )
+      : fakeFetch(url);
+  let generator;
+  try {
+    const gated = await handleRequest(
+      new Request("https://example.test/", { headers: { cookie: cookie.split(";")[0] } }),
+      env,
+    );
+    generator = await gated.text();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   assert.match(generator, /Logged in as <strong>@octocat<\/strong>/);
   assert.match(generator, /\/p\//);
 
@@ -344,7 +359,7 @@ test("token without repo scope gets no complete-data link", async () => {
   }
 });
 
-test("private link: transient identity failure serves cache, lost scope is rejected", async () => {
+test("private link: transient serves cache, expired/lost-scope falls back to public card", async () => {
   clearCacheForTests();
   const env = { SESSION_SECRET: "test-secret" };
   const originalFetch = globalThis.fetch;
@@ -383,7 +398,9 @@ test("private link: transient identity failure serves cache, lost scope is rejec
       new Request(`https://example.test/p/${blob}.svg`),
       env,
     );
-    assert.equal(incomplete.status, 403);
+    // Lost scope: public-data fallback card, never a broken image.
+    assert.equal(incomplete.status, 200);
+    assert.match(await incomplete.text(), /@octocat/);
 
     // Definitive rejection invalidated the fallback: a later transient
     // identity failure must not serve the cached private counts again.
@@ -393,6 +410,17 @@ test("private link: transient identity failure serves cache, lost scope is rejec
       env,
     );
     assert.equal(afterRejection.status, 502);
+
+    // Expired/revoked token (401): public fallback, not an error image.
+    userResponse = () => new Response("bad credentials", { status: 401 });
+    const expired = await handleRequest(
+      new Request(`https://example.test/p/${blob}.svg`),
+      env,
+    );
+    assert.equal(expired.status, 200);
+    const expiredSvg = await expired.text();
+    assert.match(expiredSvg, /@octocat/);
+    assert.doesNotMatch(expiredSvg, /revoked or invalid/);
   } finally {
     globalThis.fetch = originalFetch;
   }
